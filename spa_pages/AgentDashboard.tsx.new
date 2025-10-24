@@ -1,0 +1,539 @@
+import { useState, useEffect } from "react";
+import { Routes, Route, useNavigate } from "react-router-dom";
+import { Plus, TrendingUp, TrendingDown, DollarSign, Calendar, Building2, Eye, BarChart3, Users, Phone, Star, ArrowUpRight, ArrowDownRight, Activity } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { PropertyCard } from "@/components/PropertyCard";
+import { fetchProperties } from "@/data/properties";
+import { useAuth } from "@/contexts/AuthContext";
+import { useLanguage } from "@/contexts/LanguageContext";
+import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Progress } from "@/components/ui/progress";
+import { MpesaPaymentForm } from "@/components/MpesaPaymentForm";
+import { StripePaymentForm } from "@/components/StripePaymentForm";
+import { analyticsApi, type AgentAnalytics } from "@/api/analyticsApi";
+import { subscriptionApi, type SubscriptionPlan } from "@/api/subscriptionApi";
+import { PropertyListingStatus } from "@/types";
+
+function AgentOverview() {
+  const { user } = useAuth();
+  const { t } = useLanguage();
+  const navigate = useNavigate();
+  const [showPaymentDialog, setShowPaymentDialog] = useState(false);
+  const [selectedPlan, setSelectedPlan] = useState<"monthly" | "annual">("monthly");
+  
+  const [agentProperties, setAgentProperties] = useState<any[]>([]);
+  const [analytics, setAnalytics] = useState<AgentAnalytics | null>(null);
+  const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlan[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    
+    const fetchData = async () => {
+      try {
+        const [properties, analyticsData, plans] = await Promise.all([
+          fetchProperties(),
+          analyticsApi.getAgentAnalytics(),
+          subscriptionApi.getPlans()
+        ]);
+        
+        if (!mounted) return;
+        
+        setAgentProperties((properties || []).filter((p: any) => p.agentId === user?.id));
+        setAnalytics(analyticsData);
+        setSubscriptionPlans(plans);
+      } catch (e) {
+        console.error('Error fetching data:', e);
+        setError('Failed to load dashboard data. Please try again later.');
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    fetchData();
+
+    return () => { mounted = false; };
+  }, [user]);
+  
+  const trialDaysLeft = user?.trialEndsAt
+    ? Math.ceil((new Date(user.trialEndsAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24))
+    : 0;
+
+  const monthlyPlan = subscriptionPlans.find(plan => plan.interval === 'monthly');
+  const annualPlan = subscriptionPlans.find(plan => plan.interval === 'annual');
+
+  const calculateChange = (current: number, previous: number) => {
+    if (!previous) return { change: "+0%", changeType: "increase" as const };
+    const percentChange = ((current - previous) / previous) * 100;
+    return {
+      change: `${percentChange >= 0 ? "+" : ""}${percentChange.toFixed(1)}%`,
+      changeType: percentChange >= 0 ? "increase" as const : "decrease" as const
+    };
+  };
+
+  const stats = analytics ? [
+    {
+      title: "Total Listings",
+      value: analytics.totalListings.toString(),
+      icon: Building2,
+      color: "bg-gradient-to-br from-primary/10 to-primary/5 border-primary/20",
+      iconColor: "text-primary",
+      ...calculateChange(analytics.totalListings, analytics.totalListings - 
+        (analytics.listingsByStatus.sale + analytics.listingsByStatus.rent + analytics.listingsByStatus.buy))
+    },
+    {
+      title: "Total Views",
+      value: analytics.totalViews.toLocaleString(),
+      icon: Eye,
+      color: "bg-gradient-to-br from-blue-500/10 to-blue-500/5 border-blue-500/20",
+      iconColor: "text-blue-500",
+      ...calculateChange(
+        analytics.totalViews,
+        analytics.monthlyViews[analytics.monthlyViews.length - 2]?.views || 0
+      )
+    },
+    {
+      title: "Properties by Status",
+      value: `${analytics.listingsByStatus.sale} Sale | ${analytics.listingsByStatus.rent} Rent`,
+      icon: Building2,
+      color: "bg-gradient-to-br from-green-500/10 to-green-500/5 border-green-500/20",
+      iconColor: "text-green-500",
+      change: "+0%",
+      changeType: "increase" as const
+    },
+    {
+      title: "Average Price",
+      value: `TSh ${analytics.averagePrice.toLocaleString()}`,
+      icon: DollarSign,
+      color: "bg-gradient-to-br from-orange-500/10 to-orange-500/5 border-orange-500/20",
+      iconColor: "text-orange-500",
+      change: "+0%",
+      changeType: "increase" as const
+    },
+  ] : [];
+
+  // Calculate monthly performance metrics from analytics
+  const monthlyViews = analytics?.monthlyViews || [];
+  const performanceData = monthlyViews.map(stat => ({
+    month: stat.month,
+    views: stat.views,
+    inquiries: Math.round(stat.views * 0.05), // Assuming 5% inquiry rate
+    earnings: stat.views * 1000 // Simplified earnings calculation
+  }));
+
+  // Calculate metrics from the latest month's data
+  const latestMonthViews = monthlyViews[monthlyViews.length - 1]?.views || 0;
+  const latestMonthInquiries = Math.round(latestMonthViews * 0.05); // 5% conversion rate
+  const conversionRate = analytics ? 
+    (analytics.listingsByStatus.sale / analytics.totalViews) * 100 : 0;
+  const avgResponseTime = 2.4; // This should come from analytics API
+
+  const handleUpgrade = (interval: "monthly" | "annual") => {
+    setSelectedPlan(interval);
+    setShowPaymentDialog(true);
+  };
+
+  const handlePaymentSuccess = () => {
+    setShowPaymentDialog(false);
+    // Reload subscription status
+    subscriptionApi.getCurrentSubscription()
+      .then(() => {
+        // Handle subscription update
+      })
+      .catch(console.error);
+  };
+
+  if (isLoading) {
+    return (
+      <div className="p-4 md:p-8">
+        <div className="animate-pulse space-y-4">
+          <div className="h-8 bg-gray-200 rounded w-1/4"></div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-32 bg-gray-200 rounded"></div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="p-4 md:p-8">
+        <div className="bg-red-50 text-red-800 p-4 rounded-lg">
+          <h3 className="text-lg font-semibold mb-2">Error</h3>
+          <p>{error}</p>
+          <Button 
+            variant="outline" 
+            className="mt-4"
+            onClick={() => window.location.reload()}
+          >
+            Retry
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-4 md:p-8 space-y-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-3xl font-bold mb-2">Agent Dashboard</h1>
+          <p className="text-muted-foreground">Welcome back, {user?.name}</p>
+        </div>
+  <Button className="gap-2" onClick={() => navigate("/properties/my")}>
+          <Plus className="w-4 h-4" />
+          Add Property
+        </Button>
+      </div>
+
+      {/* Trial Status Alert */}
+      {user?.subscriptionActive && trialDaysLeft > 0 && (
+        <Card className={`${trialDaysLeft <= 7 ? "border-destructive bg-destructive/5" : "border-primary bg-primary/5"}`}>
+          <CardContent className="pt-6">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-semibold mb-1 flex items-center gap-2">
+                  {trialDaysLeft <= 7 ? "⚠️ Trial Ending Soon" : "🎉 Free Trial Active"}
+                  <Badge variant={trialDaysLeft <= 7 ? "destructive" : "default"}>
+                    {trialDaysLeft} days left
+                  </Badge>
+                </h3>
+                <p className="text-sm text-muted-foreground">
+                  Your trial expires on{" "}
+                  {user?.trialEndsAt
+                    ? new Date(user.trialEndsAt).toLocaleDateString()
+                    : "N/A"}
+                </p>
+              </div>
+              <Button onClick={() => handleUpgrade("monthly")}>
+                Upgrade Now
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Enhanced Stats Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+        {stats.map((stat) => (
+          <Card key={stat.title} className={stat.color}>
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-sm font-medium text-muted-foreground">
+                {stat.title}
+              </CardTitle>
+              <stat.icon className={`w-4 h-4 ${stat.iconColor}`} />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold mb-1">{stat.value}</div>
+              <div className="flex items-center gap-1 text-xs">
+                {stat.changeType === "increase" ? (
+                  <ArrowUpRight className="w-3 h-3 text-green-500" />
+                ) : (
+                  <ArrowDownRight className="w-3 h-3 text-red-500" />
+                )}
+                <span className={stat.changeType === "increase" ? "text-green-500" : "text-red-500"}>
+                  {stat.change}
+                </span>
+                <span className="text-muted-foreground">vs last month</span>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* Performance Analytics */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <BarChart3 className="w-5 h-5" />
+              Performance Overview
+            </CardTitle>
+            <CardDescription>Your property performance over the last 6 months</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-4">
+              {performanceData.slice(-3).map((month) => (
+                <div key={month.month} className="space-y-2">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="font-medium">{month.month}</span>
+                    <span className="text-muted-foreground">TSh {month.earnings.toLocaleString()}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-4">
+                    <div>
+                      <div className="text-xs text-muted-foreground mb-1">Views</div>
+                      <div className="text-sm font-medium">{month.views}</div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-muted-foreground mb-1">Inquiries</div>
+                      <div className="text-sm font-medium">{month.inquiries}</div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-muted-foreground mb-1">Conversion</div>
+                      <div className="text-sm font-medium">{((month.inquiries / month.views) * 100).toFixed(1)}%</div>
+                    </div>
+                  </div>
+                  <Progress value={(month.earnings / 60000) * 100} className="h-2" />
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Activity className="w-5 h-5" />
+              Key Metrics
+            </CardTitle>
+            <CardDescription>Your performance indicators</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-muted-foreground">Properties Listed</span>
+                <span className="text-sm font-medium">{analytics?.totalListings || 0}</span>
+              </div>
+              <Progress value={((analytics?.totalListings || 0) / 20) * 100} className="h-2" />
+            </div>
+            
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-muted-foreground">Total Views</span>
+                <span className="text-sm font-medium">{analytics?.totalViews || 0}</span>
+              </div>
+              <Progress value={((analytics?.totalViews || 0) / 1000) * 100} className="h-2" />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-muted-foreground">Active Listings</span>
+                <span className="text-sm font-medium">
+                  {analytics ? `${analytics.listingsByStatus.sale + analytics.listingsByStatus.rent}/${analytics.totalListings}` : '0/0'}
+                </span>
+              </div>
+              <Progress 
+                value={analytics ? 
+                  ((analytics.listingsByStatus.sale + analytics.listingsByStatus.rent) / analytics.totalListings) * 100 
+                  : 0} 
+                className="h-2" 
+              />
+            </div>
+
+            <div className="pt-4 border-t">
+              <div className="grid grid-cols-2 gap-4 text-center">
+                <div>
+                  <div className="text-2xl font-bold text-primary">
+                    {latestMonthViews}
+                  </div>
+                  <div className="text-xs text-muted-foreground">Monthly Views</div>
+                </div>
+                <div>
+                  <div className="text-2xl font-bold text-green-500">
+                    {latestMonthInquiries}
+                  </div>
+                  <div className="text-xs text-muted-foreground">Monthly Inquiries</div>
+                </div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Recent Activity */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Top Performing Listings</CardTitle>
+          <CardDescription>Your most viewed properties</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="space-y-4">
+            {analytics?.topPerformingListings.map((listing) => (
+              <div key={listing.id} className="flex items-center justify-between p-3 bg-muted/30 rounded-lg">
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-full flex items-center justify-center bg-blue-100">
+                    <Eye className="w-4 h-4 text-blue-600" />
+                  </div>
+                  <div>
+                    <div className="font-medium text-sm">{listing.title}</div>
+                    <div className="text-xs text-muted-foreground">TSh {listing.price.toLocaleString()}</div>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-sm font-medium">{listing.views} views</div>
+                </div>
+              </div>
+            ))}
+            {(!analytics?.topPerformingListings || analytics.topPerformingListings.length === 0) && (
+              <div className="text-center py-6 text-muted-foreground">
+                No performance data available yet
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Subscription Plans */}
+      {subscriptionPlans.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {monthlyPlan && (
+            <Card className="border-primary shadow-lg shadow-primary/10">
+              <CardHeader>
+                <div className="flex items-center justify-between">
+                  <CardTitle>{monthlyPlan.name}</CardTitle>
+                  {monthlyPlan.popular && <Badge>Popular</Badge>}
+                </div>
+                <CardDescription>{monthlyPlan.description}</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="mb-4">
+                  <div className="text-3xl font-bold">TSh {monthlyPlan.price.toLocaleString()}</div>
+                  <div className="text-sm text-muted-foreground">per month</div>
+                </div>
+                <ul className="space-y-2 mb-4 text-sm">
+                  {monthlyPlan.features.map((feature, index) => (
+                    <li key={index} className="flex items-center gap-2">
+                      <div className="w-1.5 h-1.5 rounded-full bg-primary" />
+                      {feature}
+                    </li>
+                  ))}
+                </ul>
+                <Button 
+                  className="w-full" 
+                  onClick={() => handleUpgrade("monthly")}
+                >
+                  Subscribe Monthly
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+
+          {annualPlan && (
+            <Card className="border-orange-500 shadow-lg shadow-orange-500/10">
+              <CardHeader>
+                <div className="flex items-center justify-between">
+                  <CardTitle>{annualPlan.name}</CardTitle>
+                  <Badge variant="secondary">Save 17%</Badge>
+                </div>
+                <CardDescription>{annualPlan.description}</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="mb-4">
+                  <div className="text-3xl font-bold">TSh {annualPlan.price.toLocaleString()}</div>
+                  <div className="text-sm text-muted-foreground">
+                    per year (TSh {Math.round(annualPlan.price / 12).toLocaleString()}/month)
+                  </div>
+                </div>
+                <ul className="space-y-2 mb-4 text-sm">
+                  {annualPlan.features.map((feature, index) => (
+                    <li key={index} className="flex items-center gap-2">
+                      <div className="w-1.5 h-1.5 rounded-full bg-orange-500" />
+                      {feature}
+                    </li>
+                  ))}
+                </ul>
+                <Button 
+                  className="w-full bg-orange-600 hover:bg-orange-700" 
+                  onClick={() => handleUpgrade("annual")}
+                >
+                  Subscribe Annually
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* My Listings */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle>My Listings</CardTitle>
+              <CardDescription>Manage your property listings</CardDescription>
+            </div>
+            <Button variant="outline" onClick={() => navigate("/properties/my")}>
+              View All
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {agentProperties.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {agentProperties.slice(0, 3).map((property) => (
+                <PropertyCard key={property.id} property={property} />
+              ))}
+            </div>
+          ) : (
+            <div className="text-center py-12">
+              <div className="text-5xl mb-4">📝</div>
+              <h3 className="text-xl font-semibold mb-2">No listings yet</h3>
+              <p className="text-muted-foreground mb-4">
+                Start adding properties to reach potential buyers
+              </p>
+              <Button onClick={() => navigate("/properties/add")}>Add Your First Property</Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Payment Dialog */}
+      <Dialog open={showPaymentDialog} onOpenChange={setShowPaymentDialog}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Subscribe to {selectedPlan === "monthly" ? "Monthly" : "Annual"} Plan
+            </DialogTitle>
+            <DialogDescription>
+              Choose your payment method to complete subscription
+            </DialogDescription>
+          </DialogHeader>
+
+          <Tabs defaultValue="mpesa" className="w-full">
+            <TabsList className="grid w-full grid-cols-2">
+              <TabsTrigger value="mpesa">M-Pesa</TabsTrigger>
+              <TabsTrigger value="stripe">Card</TabsTrigger>
+            </TabsList>
+            <TabsContent value="mpesa" className="mt-4">
+              <MpesaPaymentForm
+                propertyId={0} // subscription payments aren't tied to a property
+                amount={selectedPlan === "monthly" ? 
+                  monthlyPlan?.price || 50000 : 
+                  annualPlan?.price || 500000
+                }
+                onSuccess={handlePaymentSuccess}
+                onCancel={() => setShowPaymentDialog(false)}
+              />
+            </TabsContent>
+            <TabsContent value="stripe" className="mt-4">
+              <StripePaymentForm
+                amount={selectedPlan === "monthly" ? 
+                  monthlyPlan?.price || 50000 : 
+                  annualPlan?.price || 500000
+                }
+                onSuccess={handlePaymentSuccess}
+                onCancel={() => setShowPaymentDialog(false)}
+              />
+            </TabsContent>
+          </Tabs>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+export default function AgentDashboard() {
+  return (
+    <Routes>
+      <Route index element={<AgentOverview />} />
+      <Route path="listings" element={<div className="p-8"><h2 className="text-2xl font-bold">My Listings (Coming Soon)</h2></div>} />
+    </Routes>
+  );
+}

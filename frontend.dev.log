@@ -1,0 +1,11 @@
+
+> vite_react_shadcn_ts@0.0.0 dev
+> next dev
+
+ ⚠ Port 3000 is in use by an unknown process, using available port 3001 instead.
+   ▲ Next.js 15.5.6
+   - Local:        http://localhost:3001
+   - Network:      http://10.152.245.90:3001
+
+ ✓ Starting...
+[?25h
